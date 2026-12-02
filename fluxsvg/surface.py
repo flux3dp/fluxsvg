@@ -20,6 +20,7 @@ Cairo surface creators.
 """
 
 import io
+import math
 import types
 import logging
 import traceback
@@ -106,6 +107,64 @@ PATH_TAGS = frozenset((
 INVISIBLE_TAGS = frozenset((
     'clipPath', 'filter', 'linearGradient', 'marker', 'mask', 'pattern',
     'radialGradient', 'symbol'))
+
+
+def fill_pixel_bbox(ink_extents, scale_x, scale_y, canvas_width, canvas_height):
+    """Convert the recorded fill's ink extents to an output-pixel bounding box.
+
+    ink_extents: (x, y, width, height) in user units, from RecordingSurface.ink_extents()
+    canvas_width, canvas_height: canvas size in user units
+    Returns integer (x0, y0, x1, y1) in output pixels (x1/y1 exclusive), or
+    None when there is nothing to render.
+    """
+    x, y, width, height = ink_extents
+    # Round outwards so partly covered edge pixels are kept, then clamp to the canvas
+    x0 = max(math.floor(x * scale_x), 0)
+    y0 = max(math.floor(y * scale_y), 0)
+    x1 = min(math.ceil((x + width) * scale_x), math.ceil(canvas_width * scale_x))
+    y1 = min(math.ceil((y + height) * scale_y), math.ceil(canvas_height * scale_y))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return x0, y0, x1, y1
+
+
+class FillRecording(object):
+    """Vector recording of a layer's fill coverage.
+
+    Nothing is rasterized until render() is called, so the caller can pick the
+    output resolution and render the fill window by window (e.g. in bands along
+    y) to bound memory.
+    """
+
+    def __init__(self, recording, canvas_width, canvas_height):
+        self.recording = recording
+        self.canvas_width = canvas_width
+        self.canvas_height = canvas_height
+
+    def pixel_bbox(self, scale_x, scale_y):
+        """Bounding box (x0, y0, x1, y1) of the fill in output pixels, None if empty.
+
+        scale_x, scale_y: output pixels per user unit.
+        """
+        return fill_pixel_bbox(
+            self.recording.ink_extents(), scale_x, scale_y, self.canvas_width, self.canvas_height)
+
+    def render(self, scale_x, scale_y, x, y, width, height):
+        """Rasterize the window (x, y, width, height), given in output pixels.
+
+        Returns a mode 'L' PIL image of the fill coverage: 0 = empty, 255 = fully covered.
+        """
+        # ponytail: one surface per window, cairo image surfaces stop at 32767 px
+        # per side. Callers band along y; tile in x too if a wider grid ever appears.
+        window = cairo.ImageSurface(cairo.FORMAT_A8, width, height)
+        context = cairo.Context(window)
+        context.translate(-x, -y)
+        context.scale(scale_x, scale_y)
+        context.set_source_surface(self.recording)
+        context.paint()
+        window.flush()
+        # A8 rows are padded to the stride; copy() detaches the image from the surface buffer
+        return Image.frombuffer('L', (width, height), window.get_data(), 'raw', 'L', window.get_stride(), 1).copy()
 
 
 def create_function(name):
@@ -275,8 +334,12 @@ class Surface(object):
         return outputs
 
     @classmethod
-    def divide_path_and_fill(cls, bytestring=None, dpi=72, loop_compensation=0):
-        """Divide SVG into layers by colors and path"""
+    def divide_path_and_fill(cls, bytestring=None, dpi=72, loop_compensation=0, record_fill=False):
+        """Divide SVG into layers by colors and path
+
+        record_fill: when True, the second return value is a FillRecording
+        (None when nothing is filled) instead of a list with one full-canvas PNG.
+        """
         parent_width = None
         parent_height = None
         scale = 1
@@ -284,6 +347,13 @@ class Surface(object):
         kwargs['bytestring'] = bytestring
         tree = Tree(**kwargs)
         outputs = [io.BytesIO(), None, io.BytesIO()]
+        if record_fill:
+            instance = cls(tree, outputs, dpi, None, parent_width, parent_height, scale,
+                           mode="fluxclient-record-fill", loop_compensation=loop_compensation)
+            instance.finish()
+            if not instance.fill_available:
+                return (outputs[0], None)
+            return (outputs[0], FillRecording(instance.cairo_fill, instance.root_width, instance.root_height))
         instance = cls(tree, outputs, dpi, None, parent_width, parent_height, scale,
                        mode="fluxclient-divide", loop_compensation=loop_compensation)
         instance.finish()
@@ -365,6 +435,9 @@ class Surface(object):
 
         if self.mode == 'fluxclient-calculate-image':
             self.cairo_fill = self.cairo
+        elif self.mode == 'fluxclient-record-fill':
+            # Vector recording of the fill coverage, rasterized later by FillRecording
+            self.cairo_fill = cairo.RecordingSurface(cairo.CONTENT_ALPHA, None)
         elif self.mode.startswith('fluxclient'):
             self.cairo_fill = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(
                 width * self.device_units_per_user_units), int(height * self.device_units_per_user_units))
