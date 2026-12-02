@@ -20,7 +20,7 @@ CairoSVG - A simple SVG converter based on Cairo.
 """
 
 # handle by layer of layers embedded a group
-__version__ = '2.7.9'  # noqa (version is used by relative imports)
+__version__ = '2.7.10'  # noqa (version is used by relative imports)
 
 
 import os
@@ -62,8 +62,8 @@ def divide(bytestring=None, params=None, dpi=72, loop_compensation=0):
 def divide_by_layer(bytestring=None, params=None, dpi=72, loop_compensation=0):
     return SURFACES['SVG'].divide_by_layer(bytestring, params=params, dpi=dpi, loop_compensation=loop_compensation)
 
-def divide_path_and_fill(bytestring=None, dpi=72, loop_compensation=0):
-    return SURFACES['SVG'].divide_path_and_fill(bytestring, dpi=dpi, loop_compensation=loop_compensation)
+def divide_path_and_fill(bytestring=None, dpi=72, loop_compensation=0, **kwargs):
+    return SURFACES['SVG'].divide_path_and_fill(bytestring, dpi=dpi, loop_compensation=loop_compensation, **kwargs)
 
 def divide_to_image(bytestring=None, dpi=72, loop_compensation=0):
     return SURFACES['IMAGE'].divide_path_and_fill(bytestring, dpi=dpi, loop_compensation=loop_compensation)
